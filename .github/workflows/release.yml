@@ -1,0 +1,52 @@
+# Teste chaque changement. Sur main, publie une release si la version de Cargo.toml n'en a pas encore.
+name: ArloTV
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # créer la release ; lecture seule pour les pull requests venues d'un fork
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable à jour
+        run: rustup update stable --no-self-update && rustup default stable
+
+      # En release, pour que la construction qui suit réutilise les dépendances.
+      - name: Tests
+        run: cargo test --release --locked
+
+      - name: Construction
+        run: cargo build --release --locked
+
+      - name: Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$published"; then
+            echo "$tag existe déjà : change la version dans Cargo.toml pour publier." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$tag" target/release/ArloTV.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ArloTV ${tag#v}" --generate-notes
+          echo "$tag publiée." >> "$GITHUB_STEP_SUMMARY"

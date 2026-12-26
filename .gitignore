@@ -1,0 +1,13 @@
+/target/
+
+# L'exe est construit et publié par la CI.
+*.exe
+*.old
+*.new
+
+# Playlists, réglages et identifiants : jamais dans le dépôt.
+*.m3u
+*.m3u8
+*.dat
+*.env
+.env*
