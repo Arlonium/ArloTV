@@ -44,8 +44,10 @@ jobs:
           compression-level: 0
 
   macos:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    # Mac Intel : GitHub manque souvent de machines Apple Silicon, et l'app construite est la même,
+    # pour les deux processeurs.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,8 +58,9 @@ jobs:
           rustup update stable --no-self-update && rustup default stable
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
+      # Même cible que la construction, pour qu'elle réutilise les dépendances.
       - name: Tests
-        run: cargo test --release --locked --target aarch64-apple-darwin
+        run: cargo test --release --locked --target x86_64-apple-darwin
 
       - name: Construction
         run: ./macos/dmg.sh
