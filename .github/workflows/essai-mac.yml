@@ -1,0 +1,26 @@
+# Temporaire : quelles machines macOS répondent, et l'app s'y construit-elle ? À ne pas fusionner.
+name: Essai Mac
+on:
+  push:
+    branches: [essai-windows]
+    paths: [.github/workflows/essai-mac.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-14, macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers; uname -m
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --release --locked
+      - run: ./macos/dmg.sh
