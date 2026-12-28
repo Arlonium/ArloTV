@@ -1,0 +1,58 @@
+# Temporaire : fait tourner la vraie app sous Windows. À ne pas fusionner.
+name: Essai Windows
+on:
+  push:
+    branches: [essai-windows]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  essai:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # Sans LTO : plus rapide, et sans effet sur ce qui est testé.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Outils et flux d'essai
+        run: |
+          choco install ffmpeg -y --no-progress > /dev/null
+          curl -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          echo "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c  mesa.7z" | sha256sum -c
+          mkdir -p app media mesa && 7z x -y -omesa mesa.7z x64 > /dev/null
+          cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll app/
+          ffmpeg=/c/ProgramData/chocolatey/bin/ffmpeg.exe
+          $ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=50:d=12" -f lavfi -i "sine=440:d=12" -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 8M -g 50 -c:a aac -f mpegts media/p50.ts &
+          $ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=50:d=12" -f lavfi -i "sine=660:d=12" -vf "format=yuv420p,interlace=scan=tff:lowpass=off" -c:v libx264 -preset veryfast -x264-params tff=1 -b:v 8M -g 25 -c:a aac -f mpegts media/i25.ts &
+          wait
+          ls -l media app
+      - name: Construction des deux versions
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          cargo build --release --locked
+          cp target/release/ArloTV.exe media/ArloTV.exe
+          sed -i 's/^version = "0.3.0"/version = "0.2.9"/' Cargo.toml
+          ARLOTV_UPDATE_API=http://127.0.0.1:8765/latest.json cargo build --release
+          cp target/release/ArloTV.exe app/ArloTV.exe
+          printf '{"tag_name":"v0.3.0","assets":[{"name":"ArloTV.exe","size":%s,"digest":"sha256:%s","browser_download_url":"http://127.0.0.1:8765/ArloTV.exe"}]}' \
+            "$(stat -c %s media/ArloTV.exe)" "$(sha256sum media/ArloTV.exe | cut -d' ' -f1)" > media/latest.json
+          cat media/latest.json
+      - name: Scénario
+        shell: pwsh
+        run: |
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          Start-Process python -ArgumentList 'essai/serveur.py', 'media', '8765' -RedirectStandardOutput serveur.log -RedirectStandardError serveur-err.log -WindowStyle Hidden
+          Start-Sleep 2
+          powershell -NoProfile -ExecutionPolicy Bypass -File essai/scenario.ps1 -Dir "$PWD\app" -NewExe "$PWD\media\ArloTV.exe"
+          $code = $LASTEXITCODE; Get-Content serveur.log -Tail 20; exit $code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: captures
+          path: app/captures
