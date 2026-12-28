@@ -1,4 +1,4 @@
-//! Liaison minimale avec libmpv. La DLL est embarquée (compressée) dans l'exe et déposée
+//! Liaison minimale avec libmpv. La bibliothèque est embarquée (compressée) dans l'exe et déposée
 //! une seule fois dans le dossier de cache local.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -6,9 +6,21 @@ use std::path::PathBuf;
 
 use libloading::Library;
 
-static DLL: &[u8] = include_bytes!("../vendor/libmpv-2.dll.zst");
-/// À changer en même temps que `vendor/libmpv-2.dll.zst`.
-const DLL_TAG: &str = "20261226";
+use crate::host;
+
+#[cfg(windows)]
+static LIB: &[u8] = include_bytes!("../vendor/libmpv-2.dll.zst");
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+static LIB: &[u8] = include_bytes!("../vendor/libmpv-arm64.dylib.zst");
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+static LIB: &[u8] = include_bytes!("../vendor/libmpv-x86_64.dylib.zst");
+/// À changer en même temps que le fichier de `vendor`.
+#[cfg(windows)]
+const LIB_TAG: &str = "20261226";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const LIB_TAG: &str = "20261214-arm64";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const LIB_TAG: &str = "20261214-x86_64";
 
 type Handle = *mut c_void;
 
@@ -62,6 +74,8 @@ pub struct Mpv {
     destroy: unsafe extern "C" fn(Handle),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     wake: *mut Box<dyn Fn() + Send + Sync>,
+    #[cfg(target_os = "macos")]
+    renderer: Option<host::Renderer>,
     _lib: Library,
 }
 
@@ -76,15 +90,15 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-fn dll_path() -> Result<PathBuf, String> {
+fn lib_path() -> Result<PathBuf, String> {
     let dir = crate::store::cache_dir();
-    let path = dir.join(format!("libmpv-{DLL_TAG}.dll"));
-    let size = zstd::zstd_safe::get_frame_content_size(DLL).ok().flatten().unwrap_or(0);
+    let path = dir.join(format!("libmpv-{LIB_TAG}.{}", std::env::consts::DLL_EXTENSION));
+    let size = zstd::zstd_safe::get_frame_content_size(LIB).ok().flatten().unwrap_or(0);
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == size) {
         return Ok(path);
     }
-    let bytes = zstd::decode_all(DLL).map_err(|e| format!("Moteur vidéo illisible : {e}"))?;
-    // Écriture à côté puis renommage : jamais de DLL à moitié écrite.
+    let bytes = zstd::decode_all(LIB).map_err(|e| format!("Moteur vidéo illisible : {e}"))?;
+    // Écriture à côté puis renommage : jamais de bibliothèque à moitié écrite.
     let tmp = dir.join(format!("libmpv-{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
         format!("Impossible d'installer le moteur vidéo dans {} : {e}", dir.display())
@@ -93,15 +107,15 @@ fn dll_path() -> Result<PathBuf, String> {
 }
 
 impl Mpv {
-    /// Crée un lecteur qui dessine dans la fenêtre `window`. Lent (chargement de la DLL) :
+    /// Crée un lecteur qui dessine dans `target`. Lent (chargement de la bibliothèque) :
     /// à appeler hors du thread de l'interface.
     pub fn new(
-        window: isize,
+        target: host::Target,
         options: &[(&str, &str)],
         observed: &[&str],
         wake: Box<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        let path = dll_path()?;
+        let path = lib_path()?;
         unsafe {
             let lib = Library::new(&path).map_err(|e| format!("Moteur vidéo : {e}"))?;
             macro_rules! sym {
@@ -115,7 +129,8 @@ impl Mpv {
             if handle.is_null() {
                 return Err("Le moteur vidéo n'a pas pu démarrer.".into());
             }
-            let mpv = Mpv {
+            #[cfg_attr(windows, allow(unused_mut))]
+            let mut mpv = Mpv {
                 handle,
                 set_option: sym!(b"mpv_set_option_string\0"),
                 set_property: sym!(b"mpv_set_property_async\0"),
@@ -127,16 +142,24 @@ impl Mpv {
                 destroy: sym!(b"mpv_terminate_destroy\0"),
                 error_string: sym!(b"mpv_error_string\0"),
                 wake: Box::into_raw(Box::new(wake)),
+                #[cfg(target_os = "macos")]
+                renderer: None,
                 _lib: lib,
             };
-            (mpv.set_option)(handle, cstr("wid").as_ptr(), cstr(&window.to_string()).as_ptr());
-            for (name, value) in options {
+            #[cfg(windows)]
+            (mpv.set_option)(handle, cstr("wid").as_ptr(), cstr(&target.to_string()).as_ptr());
+            for (name, value) in options.iter().chain(host::MPV_OPTIONS) {
                 let code = (mpv.set_option)(handle, cstr(name).as_ptr(), cstr(value).as_ptr());
                 debug_assert!(code >= 0, "option mpv {name}={value} : {}", mpv.error(code));
             }
             let code = initialize(handle);
             if code < 0 {
                 return Err(format!("Moteur vidéo : {}", mpv.error(code)));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let surface = target.ok_or("La carte graphique n'a pas pu afficher la vidéo.")?;
+                mpv.renderer = Some(host::Renderer::start(&mpv._lib, handle, surface)?);
             }
             for name in observed {
                 (mpv.observe)(handle, 0, cstr(name).as_ptr(), FORMAT_STRING);
@@ -205,6 +228,8 @@ impl Mpv {
 
 impl Drop for Mpv {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        drop(self.renderer.take());
         unsafe {
             (self.set_wakeup)(self.handle, None, std::ptr::null_mut());
             (self.destroy)(self.handle);

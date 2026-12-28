@@ -1,8 +1,8 @@
 [package]
 name = "arlotv"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "Lecteur IPTV léger pour Windows"
+description = "Lecteur IPTV léger pour Windows et macOS"
 
 [[bin]]
 name = "ArloTV"
@@ -17,14 +17,23 @@ quick-xml = "0.43"
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-# TLS de Windows (schannel) : plus léger que rustls, et suit les certificats du système.
+# TLS du système (schannel ou Security) : plus léger que rustls, et suit ses certificats.
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip"] }
+zstd = "0.14"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-zstd = "0.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = "0.11"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 
 [build-dependencies]
 winresource = "0.1"

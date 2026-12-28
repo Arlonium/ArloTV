@@ -1,4 +1,4 @@
-//! ArloTV : lecteur IPTV léger pour Windows (Xtream Codes et M3U).
+//! ArloTV : lecteur IPTV léger pour Windows et macOS (Xtream Codes et M3U).
 #![windows_subsystem = "windows"]
 
 mod app;
@@ -7,11 +7,12 @@ mod images;
 mod mpv;
 mod source;
 mod store;
+mod sys;
 mod ui;
 mod update;
 
 use eframe::egui;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 
 pub const MIN_SIZE: egui::Vec2 = egui::vec2(820.0, 520.0);
 
@@ -43,15 +44,25 @@ impl eframe::App for Shell {
     }
 }
 
-fn main() -> eframe::Result {
+#[cfg(windows)]
+fn icon() -> egui::IconData {
     let icon = image::load_from_memory(include_bytes!("../assets/icon64.png")).expect("icône").into_rgba8();
-    let icon = egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
+    egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() }
+}
+
+/// Icône vide : macOS garde celle de `ArloTV.app`, nette dans le Dock.
+#[cfg(target_os = "macos")]
+fn icon() -> egui::IconData {
+    egui::IconData::default()
+}
+
+fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ArloTV")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size(MIN_SIZE)
-            .with_icon(icon),
+            .with_icon(icon()),
         centered: true,
         ..Default::default()
     };
@@ -59,11 +70,8 @@ fn main() -> eframe::Result {
         "ArloTV",
         options,
         Box::new(|cc| {
-            let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else {
-                return Err("fenêtre Windows attendue".into());
-            };
-            let window = handle.hwnd.get();
-            host::style_title_bar(window, [ui::BG.r(), ui::BG.g(), ui::BG.b()]);
+            let window = host::window(cc.window_handle()?.as_raw()).ok_or("fenêtre inconnue")?;
+            host::style_title_bar(&window, [ui::BG.r(), ui::BG.g(), ui::BG.b()]);
             ui::setup(&cc.egui_ctx);
             Ok(Box::new(Shell(app::App::new(&cc.egui_ctx, window))))
         }),

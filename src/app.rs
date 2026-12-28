@@ -153,6 +153,10 @@ pub struct App {
     pub view: View,
     pub mode: Mode,
     restore: Option<(Pos2, Vec2, bool)>,
+    /// Plein écran vu par le système à l'image précédente.
+    was_fullscreen: bool,
+    /// Mini-fenêtre à ouvrir une fois le plein écran quitté ; dernière fois où il a été vu.
+    mini_next: Option<Instant>,
 
     pub host: Host,
     mpv: Option<Mpv>,
@@ -195,14 +199,11 @@ pub struct App {
 
 const OBSERVED: &[&str] = &["pause", "paused-for-cache", "width", "height", "video-out-params/aspect", "container-fps", "hwdec-current", "track-list"];
 
+/// Réglages de mpv communs à tous les systèmes ; `host` y ajoute les siens.
 const OPTIONS: &[(&str, &str)] = &[
     // Mise à l'échelle simple : l'essentiel du coût vidéo est le décodage, fait par la carte graphique.
     ("profile", "fast"),
-    ("vo", "gpu-next"),
-    ("gpu-api", "d3d11"),
-    ("hwdec", "d3d11va,auto-safe"),
     ("deinterlace", "auto"),
-    ("force-window", "yes"),
     ("background-color", "#000000"),
     ("idle", "yes"),
     ("config", "no"),
@@ -233,15 +234,18 @@ const OPTIONS: &[(&str, &str)] = &[
 /// Pause entre deux flux : beaucoup d'abonnements n'en acceptent qu'un, et le serveur doit voir
 /// l'ancien se fermer. Un zapping rapide n'ouvre ainsi que la dernière chaîne.
 const SWITCH_DELAY: Duration = Duration::from_millis(250);
+/// Après le plein écran, macOS met un instant à compter de nouveau la place du Dock.
+const DOCK_DELAY: Duration = Duration::from_millis(250);
+const LOCKED: &str = "Le trousseau de ta session est verrouillé : tes réglages sont intacts, mais illisibles. Ouvre-le, puis relance ArloTV.";
 const RETRY_DELAYS: [u64; 5] = [1, 2, 4, 8, 10];
 
 impl App {
-    pub fn new(ctx: &egui::Context, window: isize) -> Self {
+    pub fn new(ctx: &egui::Context, window: host::Window) -> Self {
         let (tx, rx) = channel();
         let cfg = store::load_config();
         let host = Host::new(window, ctx);
 
-        let (video, ctx2, tx2) = (host.video_window(), ctx.clone(), tx.clone());
+        let (video, ctx2, tx2) = (host.target(), ctx.clone(), tx.clone());
         std::thread::spawn(move || {
             let wake = ctx2.clone();
             let mpv = Mpv::new(video, OPTIONS, OBSERVED, Box::new(move || wake.request_repaint()));
@@ -266,6 +270,8 @@ impl App {
             view: if cfg.playlists.is_empty() { View::Connect } else { View::Live },
             mode: Mode::Normal,
             restore: None,
+            was_fullscreen: false,
+            mini_next: None,
             host,
             mpv: None,
             mpv_error: None,
@@ -281,7 +287,7 @@ impl App {
             catalog: Catalog::default(),
             ready: false,
             loading: None,
-            load_error: None,
+            load_error: store::is_locked().then(|| LOCKED.into()),
             toast: None,
             update: Update::None,
             form: Form::default(),
@@ -971,7 +977,14 @@ impl App {
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
+        self.mini_next = None;
         if mode == self.mode || (mode != Mode::Normal && self.playing.is_none()) {
+            return;
+        }
+        if mode == Mode::Mini && self.host.in_fullscreen_space() {
+            self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.set_mode(Mode::Normal);
+            self.mini_next = Some(Instant::now());
             return;
         }
         let send = |c: ViewportCommand| self.ctx.send_viewport_cmd(c);
@@ -1007,7 +1020,7 @@ impl App {
                     self.restore = Some((pos, size, maximized));
                 }
                 let scale = self.ctx.pixels_per_point();
-                let [_, _, right, bottom] = host::work_area().map(|v| v as f32 / scale);
+                let [_, _, right, bottom] = self.host.work_area().map(|v| v as f32 / scale);
                 // La mini-fenêtre prend le format de l'image : pas de bandes noires.
                 let aspect = if self.props.aspect > 0.0 { self.props.aspect.clamp(1.0, 3.0) } else { 16.0 / 9.0 };
                 let size = vec2(480.0, (480.0 / aspect).round());
@@ -1024,6 +1037,22 @@ impl App {
         self.mode = mode;
         host::DRAG_WINDOW.store(mode == Mode::Mini, Relaxed);
         host::WATCH_MOVES.store(mode == Mode::Fullscreen, Relaxed);
+    }
+
+    /// macOS anime le plein écran, et permet d'en sortir sans passer par l'app.
+    fn follow_fullscreen(&mut self) {
+        let shown = self.ctx.input(|i| i.viewport().fullscreen).unwrap_or(false);
+        if self.mode == Mode::Fullscreen && self.was_fullscreen && !shown {
+            self.set_mode(Mode::Normal);
+        }
+        self.was_fullscreen = shown;
+        let Some(seen) = self.mini_next else { return };
+        if self.host.in_fullscreen_space() {
+            self.mini_next = Some(Instant::now());
+        } else if seen.elapsed() >= DOCK_DELAY {
+            return self.set_mode(Mode::Mini);
+        }
+        self.ctx.request_repaint_after(DOCK_DELAY / 5);
     }
 
     pub fn toggle_fullscreen(&mut self) {
@@ -1108,6 +1137,7 @@ impl App {
             }
         }
         self.watch_playback();
+        self.follow_fullscreen();
         self.on_inputs();
         self.shortcuts();
         if !self.digits.is_empty() {
@@ -1128,7 +1158,8 @@ impl App {
         }
         // Avancement des programmes du guide.
         self.ctx.request_repaint_after(Duration::from_secs(20));
-        host::HIDE_CURSOR.store(self.mode == Mode::Fullscreen && !self.bar_visible(), Relaxed);
+        host::hide_cursor(self.mode == Mode::Fullscreen && !self.bar_visible());
+        self.host.keep_awake(self.has_picture() && !self.props.paused);
         if self.mode == Mode::Fullscreen
             && let Some(left) = self.bar_until.checked_duration_since(Instant::now())
         {
@@ -1221,7 +1252,8 @@ impl App {
         if hit(Key::F11) {
             return self.toggle_fullscreen();
         }
-        if self.ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+        // Ctrl sous Windows, Commande sous macOS.
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             if self.mode == Mode::Normal && !self.watching() && self.view != View::Connect {
                 self.cfg.list_open |= self.view == View::Live;
                 self.focus_search = true;
