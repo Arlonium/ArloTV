@@ -33,11 +33,26 @@ function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k) }
 
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2 } catch { Write-Output "resolution : $_" }
 Write-Output "ecran : $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+$env:RUST_BACKTRACE = '1'
+function Launch($path, $label) {
+  $p = Start-Process $path -PassThru -RedirectStandardError "$shots\$label-erreurs.txt" -RedirectStandardOutput "$shots\$label-sortie.txt"
+  $null = $p.Handle
+  for ($i = 0; $i -lt 40 -and -not $p.HasExited; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
+  $found = -not $p.HasExited -and $p.MainWindowHandle -ne 0
+  Write-Output "$label : fenetre=$found termine=$($p.HasExited) code=$(if ($p.HasExited) { '0x{0:X}' -f $p.ExitCode })"
+  Start-Sleep 2; Shot "0-$label"; Get-Content "$shots\$label-erreurs.txt" -TotalCount 30
+}
+# Temoin : la version 0.2.0 publiee, sur la meme machine.
+$env:ARLOTV_DATA = "$Dir\donnees-temoin"
+Launch "$Dir\temoin.exe" 'temoin-0.2.0'
+Get-Process temoin -ErrorAction SilentlyContinue | Stop-Process -Force
 $env:ARLOTV_DATA = "$Dir\donnees"
 $exe = "$Dir\ArloTV.exe"
-Start-Process $exe
-for ($i = 0; $i -lt 40 -and -not (App); $i++) { Start-Sleep -Milliseconds 500 }
-if (-not (App)) { Shot 'echec'; throw "la fenetre ne s'ouvre pas" }
+Launch $exe 'arlotv'
+if (-not (App)) {
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.Message }
+  throw "la fenetre ne s'ouvre pas"
+}
 [void][W]::SetWindowPos((App).MainWindowHandle, [IntPtr]::Zero, 40, 20, 0, 0, 1)
 [void][W]::SetForegroundWindow((App).MainWindowHandle); Start-Sleep 2
 Shot '1-accueil'

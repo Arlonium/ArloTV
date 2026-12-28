@@ -31,6 +31,7 @@ jobs:
           $ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=50:d=12" -f lavfi -i "sine=440:d=12" -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 8M -g 50 -c:a aac -f mpegts media/p50.ts &
           $ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=50:d=12" -f lavfi -i "sine=660:d=12" -vf "format=yuv420p,interlace=scan=tff:lowpass=off" -c:v libx264 -preset veryfast -x264-params tff=1 -b:v 8M -g 25 -c:a aac -f mpegts media/i25.ts &
           wait
+          curl -sSfL -o app/temoin.exe https://github.com/Arlonium/ArloTV/releases/download/v0.2.0/ArloTV.exe
           ls -l media app
       - name: Construction des deux versions
         run: |
