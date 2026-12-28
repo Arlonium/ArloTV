@@ -153,16 +153,7 @@ pub fn now() -> i64 {
 
 fn utc_offset() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
-    *OFFSET.get_or_init(|| unsafe {
-        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
-        let extra = match GetTimeZoneInformation(&mut tz) {
-            1 => tz.StandardBias,
-            2 => tz.DaylightBias,
-            _ => 0,
-        };
-        -60 * (tz.Bias + extra) as i64
-    })
+    *OFFSET.get_or_init(crate::sys::utc_offset)
 }
 
 /// Heure locale « 21:18 ».
@@ -328,7 +319,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Seuls les flux réseau sont lus : une playlist ne doit pas pouvoir ouvrir un fichier du PC.
+/// Seuls les flux réseau sont lus : une playlist ne doit pas pouvoir ouvrir un fichier de l'ordinateur.
 pub fn is_stream(url: &str) -> bool {
     let scheme = url.split("://").next().unwrap_or("").to_ascii_lowercase();
     url.contains("://")

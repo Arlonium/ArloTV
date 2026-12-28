@@ -1374,7 +1374,7 @@ impl App {
         let hint = if self.form.m3u {
             "Un lien contenant get.php est reconnu comme un compte Xtream : films, séries et guide arrivent avec."
         } else {
-            "Tes identifiants sont chiffrés et ne quittent pas ce PC, sauf vers ton serveur."
+            "Tes identifiants sont chiffrés et ne quittent pas cet ordinateur, sauf vers ton serveur."
         };
         paragraph(ui, hint, regular(14.0), MUTED, 3);
         ui.horizontal(|ui| {
