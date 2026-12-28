@@ -42,17 +42,19 @@ function Launch($path, $label) {
   Write-Output "$label : fenetre=$found termine=$($p.HasExited) code=$(if ($p.HasExited) { '0x{0:X}' -f $p.ExitCode })"
   Start-Sleep 2; Shot "0-$label"; Get-Content "$shots\$label-erreurs.txt" -TotalCount 30
 }
-# Temoin : la version 0.2.0 publiee, sur la meme machine.
+# Pilote OpenGL logiciel : le premier avec lequel la version 0.2.0 publiee s'ouvre.
 $env:ARLOTV_DATA = "$Dir\donnees-temoin"
-Launch "$Dir\temoin.exe" 'temoin-0.2.0'
-Get-Process temoin -ErrorAction SilentlyContinue | Stop-Process -Force
+foreach ($driver in 'llvmpipe', 'softpipe', 'zink', 'd3d12') {
+  $env:GALLIUM_DRIVER = $driver
+  Launch "$Dir\temoin.exe" "temoin-0.2.0-$driver"
+  $works = [bool](Get-Process temoin -ErrorAction SilentlyContinue)
+  Get-Process temoin -ErrorAction SilentlyContinue | Stop-Process -Force
+  if ($works) { break }
+}
 $env:ARLOTV_DATA = "$Dir\donnees"
 $exe = "$Dir\ArloTV.exe"
 Launch $exe 'arlotv'
-if (-not (App)) {
-  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.Message }
-  throw "la fenetre ne s'ouvre pas"
-}
+if (-not (App)) { throw "la fenetre ne s'ouvre pas" }
 [void][W]::SetWindowPos((App).MainWindowHandle, [IntPtr]::Zero, 40, 20, 0, 0, 1)
 [void][W]::SetForegroundWindow((App).MainWindowHandle); Start-Sleep 2
 Shot '1-accueil'
